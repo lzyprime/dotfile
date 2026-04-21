@@ -1,0 +1,103 @@
+#!/bin/bash
+set -euf
+
+# try install
+if [ "${PRIME_APT_HOME:-}" = "" ]; then
+	if [ "$#" != 1 ]; then
+    	echo "未找到环境变量: \`PRIME_APT_HOME\`, 执行 $0 <安装目录>, 进行安装"
+    	exit 1
+	fi
+
+	PRIME_APT_HOME="$(realpath "${1}")"
+	PRIME_APT_HOME="${PRIME_APT_HOME%/prime-apt}/prime-apt"
+	[ -e "$PRIME_APT_HOME" ] && {
+		echo "安装目录: \`$PRIME_APT_HOME\` 已存在, 请删除后重试"
+		exit 1
+	}
+
+	mkdir -p "$PRIME_APT_HOME/bin"
+	cp "$0" "$PRIME_APT_HOME/bin/prime-apt"
+	sed -i "4aPRIME_APT_HOME=$PRIME_APT_HOME" "$PRIME_APT_HOME/bin/prime-apt"
+	chmod +x "$PRIME_APT_HOME/bin/prime-apt"
+
+	echo "安装完成, primte-apt 已安装到: \`$PRIME_APT_HOME\`"
+	echo "将 \`alias prime-apt='$PRIME_APT_HOME/bin/prime-apt'\` 添加到 \`~/.bashrc\`"
+	exit 0
+fi
+
+
+function usage() {
+	echo "Usage: $0 [options]"
+	echo "Options:"
+	echo "  arches=arch1,arch2,...  设置支持的架构, 默认: ${config[arches]}"
+	echo "  source_list=path       设置源列表文件, 默认: ${config[source_list]}"
+	echo "  show                   显示当前配置"
+	echo "  help                   显示帮助信息"
+}
+
+declare -A config=(
+	[arches]="amd64,i386,arm64,mips64el,loongarch64,sw_64"
+	[source_list]="$PRIME_APT_HOME/sources.list"
+)
+
+function set_conf() {
+	local arches="${config[arches]}"
+	local source_list="${config[source_list]}"
+
+	cat > "$PRIME_APT_HOME/apt.conf" <<- EEE
+	APT::Architecture "${arches%%,*}";
+	APT::Architectures "$arches";
+	Dir::Etc::sourcelist "${source_list}";
+	Dir::Etc::sourceparts "/dev/null";
+	Dir::Etc::parts "/dev/null";
+	Dir::State "$PRIME_APT_HOME";
+	Dir::Cache "$PRIME_APT_HOME";
+	Dir::State::status "/dev/null";
+	Trusted 1;
+	Acquire::AllowInsecureRepositories 1;
+	Binary::apt::APT::Get::Update::InteractiveReleaseInfoChanges "0";
+	EEE
+
+	cat > "$PRIME_APT_HOME/prime-apt-initrc" <<- EEE
+	source "/etc/skel/.bashrc"
+	unalias prime-apt
+	PS1="\033[35m[prime-apt]-\[\033[01;35m\][conf: $PRIME_APT_HOME/apt.conf arches: ${arches} sources.list: ${source_list}]\n> \[\033[00m\]"
+	EEE
+}
+
+if [ "${APT_CONFIG:-}" != "$PRIME_APT_HOME/apt.conf" ]; then
+
+for k_v in "$@"; do
+	k="${k_v%%=*}"
+	v="${k_v#"$k="}"
+	case "$k" in
+		arches)
+			config[arches]="$v"
+			;;
+		source_list)
+			config[source_list]=$(realpath "$v")
+			;;
+		show)
+			if [ "$#" != 1 ]; then
+				echo "参数过多, $0 show 不支持与其他参数一起使用"
+				exit 1
+			fi
+			echo "当前配置:"
+			cat "$PRIME_APT_HOME/apt.conf"
+			;;
+		help)
+			usage
+			exit 0
+			;;
+		*)
+			echo "未知参数: $k"
+			usage
+			exit 1
+			;;
+	esac
+done
+
+	set_conf
+	cat "$PRIME_APT_HOME/apt.conf"
+	APT_CONFIG="$PRIME_APT_HOME/apt.conf" "$SHELL" --rcfile "$PRIME_APT_HOME/prime-apt-initrc"
+fi
